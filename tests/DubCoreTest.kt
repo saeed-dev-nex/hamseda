@@ -43,6 +43,24 @@ fun main() {
     check("skip media channel same device",
         DubCore.shouldSkipRouting(-1, -1, true, true, null, null))
 
+    // بازیابی پخش بعد از قطع هندزفری وسط دوبله (۲٫۴٫۱)
+    check("recover bluetooth -> speaker",
+        DubCore.shouldRecoverPlaybackAfterRemoval(8, 2, true))
+    check("recover BLE headset -> media default (null)",
+        DubCore.shouldRecoverPlaybackAfterRemoval(26, null, true))
+    check("recover wired headset -> speaker",
+        DubCore.shouldRecoverPlaybackAfterRemoval(3, 2, true))
+    check("no recover when another headset takes over",
+        !DubCore.shouldRecoverPlaybackAfterRemoval(8, 3, true))
+    check("no recover when already on speaker",
+        !DubCore.shouldRecoverPlaybackAfterRemoval(2, 2, true))
+    check("no recover from earpiece",
+        !DubCore.shouldRecoverPlaybackAfterRemoval(1, 2, true))
+    check("no recover when not running",
+        !DubCore.shouldRecoverPlaybackAfterRemoval(8, 2, false))
+    check("no recover without previous device",
+        !DubCore.shouldRecoverPlaybackAfterRemoval(null, 2, true))
+
     // بافر پخش: FIFO، خواندن جزئی با صفر، حذف قدیمی، پاک‌کردن
     val buf = DubBuffer()
     buf.push(shortArrayOf(1000, 2000, 3000)); buf.push(shortArrayOf(4000, 5000))

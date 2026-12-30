@@ -103,7 +103,10 @@ class DubService : Service() {
     @Volatile private var running = false
     private var projection: MediaProjection? = null
     private var audioRecord: AudioRecord? = null
-    private var audioTrack: AudioTrack? = null
+    // @Volatile چون هنگام قطع هندزفری وسط دوبله، ترک پخش روی نخ اصلی بازسازی
+    // و جایگزین می‌شود و نخ میکسر باید ترک جدید را ببیند (۲٫۴٫۱)
+    @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var playbackStarted = false
     private var webSocket: WebSocket? = null
     private var captureThread: Thread? = null
     private var mixThread: Thread? = null
@@ -353,7 +356,10 @@ class DubService : Service() {
         if (deviceCallback == null) {
             val cb = object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) { scheduleRouting() }
-                override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) { scheduleRouting() }
+                override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+                    // فقط قطع همان دستگاهی که الان خروجی دوبله است نیاز به بازیابی دارد
+                    scheduleRouting(removedDevices.any { it.id == currentDeviceId })
+                }
             }
             deviceCallback = cb
             try { am.registerAudioDeviceCallback(cb, mainHandler) } catch (e: Exception) {}
@@ -362,11 +368,53 @@ class DubService : Service() {
     }
 
     /** مسیریابی مجدد با تأخیر کوتاه (دی‌بانس وصل/قطع دستگاه) */
-    private fun scheduleRouting() {
+    private fun scheduleRouting(removedCurrentDevice: Boolean = false) {
         routingRunnable?.let { mainHandler.removeCallbacks(it) }
-        val r = Runnable { applyAudioRouting(announce = true) }
+        val previousType = currentDeviceType
+        val r = Runnable {
+            // قطع هندزفری/ایرپاد وسط دوبله و برگشت به اسپیکر: ترک پخشی که روی
+            // خروجی بلوتوث باز شده بود روی بعضی گوشی‌ها بعد از قطع، با پیکربندی
+            // قبلی ادامه می‌دهد و صدا بریده‌بریده و نویزی می‌شود تا برنامه دستی
+            // ری‌استارت شود (گزارش تست زندهٔ ۲٫۴٫۰). بازیابی داخلی فقط ترک پخش
+            // را بازسازی می‌کند؛ اتصال Gemini، زیرنویس و بافر دوبله دست نمی‌خورند.
+            if (removedCurrentDevice && DubCore.shouldRecoverPlaybackAfterRemoval(
+                    previousType, chooseOutputDevice()?.type, running)) {
+                rebuildPlaybackTrack()
+            } else {
+                applyAudioRouting(announce = true)
+            }
+        }
         routingRunnable = r
         mainHandler.postDelayed(r, 350)
+    }
+
+    /**
+     * بازسازی تمیز ترک پخش بعد از قطع هندزفری وسط دوبله (۲٫۴٫۱): ترک قدیمی
+     * pause+flush می‌شود (نوشتن مسدودشدهٔ میکسر آزاد می‌شود)، ترک جدید با
+     * دقیقاً همان پارامترهای ۲٫۲٫۰ ساخته و مسیریابی روی آن اعمال می‌شود و
+     * اگر پخش شروع شده بود، بلافاصله play می‌شود. بافر دوبله پاک نمی‌شود تا
+     * صدا و زیرنویس از هم نیفتند؛ میکسر در فاصلهٔ بازسازی چیزی از بافر
+     * مصرف نمی‌کند.
+     */
+    private fun rebuildPlaybackTrack() {
+        if (!running) return
+        val old = audioTrack
+        audioTrack = null
+        try { old?.pause(); old?.flush() } catch (e: Exception) {}
+        val fresh = try { createPlaybackTrack() } catch (e: Exception) { null }
+        if (fresh == null) {
+            // ساخت ترک جدید نشد؛ همان ترک قبلی را برگردان تا پخش قطع نشود
+            audioTrack = old
+            routedTrack = null
+            applyAudioRouting(announce = true)
+            if (playbackStarted) try { old?.play() } catch (e: Exception) {}
+            return
+        }
+        audioTrack = fresh
+        routedTrack = null // مسیریابی حتماً روی ترک جدید اعمال شود
+        applyAudioRouting(announce = true)
+        if (playbackStarted) try { fresh.play() } catch (e: Exception) {}
+        try { old?.stop(); old?.release() } catch (e: Exception) {}
     }
 
     private fun restoreAudioRouting() {
@@ -822,9 +870,10 @@ class DubService : Service() {
     }
 
     // ---------- میکسر و پخش (دوبله + صدای اصلی، از اسپیکر اصلی) ----------
-    private fun startMixer() {
+    /** ساخت ترک پخش با دقیقاً همان پارامترهای ۲٫۲٫۰ (شروع دوبله و بازیابی بعد از قطع هندزفری) */
+    private fun createPlaybackTrack(): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(44100, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val track = AudioTrack.Builder()
+        return AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(if (audioChannel == "media") AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -836,7 +885,11 @@ class DubService : Service() {
             .setBufferSizeInBytes(maxOf(minBuf, 88200))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        audioTrack = track
+    }
+
+    private fun startMixer() {
+        playbackStarted = false
+        audioTrack = createPlaybackTrack()
         applyAudioRouting()
         mixThread = thread(name = "mixer") {
             val block = 2048
@@ -845,10 +898,16 @@ class DubService : Service() {
             var started = false
             val t0 = System.currentTimeMillis()
             while (running) {
+                // ترک جاری هر دور خوانده می‌شود تا بازسازی بعد از قطع هندزفری
+                // (۲٫۴٫۱) بدون ری‌استارت میکسر و اتصال Gemini اعمال شود
+                val track = audioTrack
                 if (!started) {
-                    if (dubBuffer.total >= targetSamples || System.currentTimeMillis() - t0 > 2500) { track.play(); started = true }
-                    else { Thread.sleep(30); continue }
+                    if (dubBuffer.total >= targetSamples || System.currentTimeMillis() - t0 > 2500) {
+                        if (track == null) { Thread.sleep(20); continue }
+                        track.play(); playbackStarted = true; started = true
+                    } else { Thread.sleep(30); continue }
                 }
+                if (track == null) { Thread.sleep(20); continue } // در حال بازسازی ترک؛ از بافر مصرف نکن
                 if (isPaused) { outS.fill(0) } else {
                 // پخش پیوسته عین ۲٫۲٫۰: کمبود بافر با سکوت پر و همان لحظه پخش
                 // می‌شود؛ بافرگیری مجدد وسط گفتار (۲٫۳٫۲) حذف شد چون در پایان هر
@@ -865,7 +924,9 @@ class DubService : Service() {
                 }
                 var off = 0
                 var writeRetries = 0
-                while (off < block && running) {
+                // اگر وسط نوشتن ترک بازسازی شد، بقیهٔ همین بلاک (~۴۶ms) رها
+                // می‌شود و بلاک بعدی روی ترک جدید می‌رود
+                while (off < block && running && audioTrack === track) {
                     val w = track.write(outS, off, block - off)
                     if (w <= 0) {
                         // بقیهٔ بلاک را دور نریز؛ چند بار دیگر تلاش کن
@@ -939,7 +1000,7 @@ class DubService : Service() {
         try { audioRecord?.stop(); audioRecord?.release() } catch (e: Exception) {}
         audioRecord = null
         try { audioTrack?.stop(); audioTrack?.release() } catch (e: Exception) {}
-        audioTrack = null
+        audioTrack = null; playbackStarted = false
         captureThread?.interrupt(); mixThread?.interrupt()
         dubBuffer.clear(); delayLine.reset()
         synchronized(pendingChunks) { pendingChunks.clear() }

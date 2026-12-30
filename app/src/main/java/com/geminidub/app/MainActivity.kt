@@ -1477,7 +1477,7 @@ class MainActivity : Activity() {
             setOnClickListener { showOnboarding() }
         }
         box.addView(introBtn, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(26) })
-        box.addView(tv(s("همصدا — نسخه ۲٫۴٫۰", "Hamseda — version 2.4.0"), 12f, textMuted).apply { gravity = Gravity.CENTER },
+        box.addView(tv(s("همصدا — نسخه ۲٫۴٫۱", "Hamseda — version 2.4.1"), 12f, textMuted).apply { gravity = Gravity.CENTER },
             lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(18) })
     }
 

@@ -62,6 +62,25 @@ object DubCore {
         return true
     }
 
+    /**
+     * آیا بعد از قطع دستگاه خروجی وسط دوبله، ترک پخش باید بازسازی شود؟ (۲٫۴٫۱)
+     * فقط وقتی دستگاه قبلی هندزفری/ایرپاد بوده و مقصد جدید اسپیکر گوشی است
+     * (در کانال مدیا مقصد null یعنی پیش‌فرض سیستم = اسپیکر). ترک پخشی که روی
+     * خروجی بلوتوث باز شده، بعد از قطع آن روی بعضی گوشی‌ها با همان پیکربندی
+     * قبلی به کار ادامه می‌دهد و صدا بریده‌بریده و نویزی می‌شود تا برنامه
+     * ری‌استارت شود؛ بازسازی داخلی ترک همان ری‌استارت را فقط برای بخش پخش
+     * انجام می‌دهد. اگر هندزفری دیگری مقصد باشد یا از اول روی اسپیکر بوده‌ایم،
+     * مسیریابی معمولی کافی است و هیچ بازسازی‌ای لازم نیست.
+     */
+    fun shouldRecoverPlaybackAfterRemoval(
+        previousDeviceType: Int?, newTargetType: Int?, running: Boolean
+    ): Boolean {
+        if (!running) return false
+        val prev = previousDeviceType ?: return false
+        if (headsetPriority(prev) >= 99) return false
+        return newTargetType == null || newTargetType == TYPE_BUILTIN_SPEAKER
+    }
+
     /** تجمیع زیرنویس برای SRT (عین ۲٫۲٫۰): فاصلهٔ کمتر از ۱۶۰۰ms و بازهٔ کمتر از ۷۰۰۰ms و سقف ۱۰۰ نویسه */
     fun shouldMergeCaption(prevEndMs: Long, prevStartMs: Long, prevTextLen: Int, newStartMs: Long): Boolean =
         newStartMs - prevEndMs < 1600 && newStartMs - prevStartMs < 7000 && prevTextLen < 100
