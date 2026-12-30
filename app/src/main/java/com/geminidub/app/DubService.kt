@@ -75,6 +75,9 @@ class DubService : Service() {
         @Volatile var liveSilenceGate: Boolean = false
         /** حالت فقط زیرنویس: صدای دوبله پخش نمی‌شود ولی ضبط و زیرنویس ادامه دارد */
         @Volatile var liveMuteDub: Boolean = false
+        /** جبران خودکار حجم دوبله در کانال مدیا: وقتی صدای اصلی مدیا کم می‌شود،
+         *  بهرهٔ دوبله به همان نسبت بالا می‌رود تا حجم دوبله ثابت بماند */
+        @Volatile var liveDubCompensation: Float = 1f
         @Volatile var startTimeMs = 0L
         private val transcriptSb = StringBuilder()
         fun statsText(): String {
@@ -449,12 +452,15 @@ class DubService : Service() {
         liveCaptionSize = prefs.getInt("captionSize", 17)
         liveSilenceGate = prefs.getBoolean("silenceGate", false)
         liveMuteDub = prefs.getBoolean("muteDub", false)
-        // اعمال ولوم مدیای ذخیره‌شده (صدای اصلی گوشی) از داخل سرویس هم اعمال می‌شود
+        // حجم صدای اصلی مدیا (مستقل از دوبله): پیش‌فرض ۵۰٪ تا صدای اصلی روی دوبله نیفتد؛
+        // در کانال مدیا بهرهٔ دوبله به همان نسبت جبران می‌شود تا حجم دوبله عوض نشود
         try {
             val am = getSystemService(AudioManager::class.java)
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val pct = prefs.getInt("mediaVol", -1)
-            if (pct >= 0 && audioChannel != "media") am.setStreamVolume(AudioManager.STREAM_MUSIC, (pct * max + 50) / 100, 0)
+            val pct = prefs.getInt("mediaVol", 50).coerceIn(0, 100)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, (pct * max + 50) / 100, 0)
+            liveDubCompensation = if (audioChannel == "media" && pct in 1..99)
+                minOf(100f / pct, 5f) else 1f
         } catch (e: Exception) {}
         if (apiKey.isEmpty()) { stopWithError("خطا: API Key تنظیم نشده"); return START_NOT_STICKY }
 
@@ -867,7 +873,7 @@ class DubService : Service() {
                     else { Thread.sleep(30); continue }
                 }
                 if (isPaused) { outS.fill(0) } else {
-                dubBuffer.readInto(dubF, if (liveMuteDub) 0f else liveDubGain)
+                dubBuffer.readInto(dubF, if (liveMuteDub) 0f else liveDubGain * liveDubCompensation)
                 // اگر به‌خاطر سرعت کم، دوبله بیش از حد از تصویر عقب افتاد، به‌آرامی همگام شو
                 if (dubBuffer.total > 44100 * 7) dubBuffer.dropSamples(dubBuffer.total - 44100 * 3)
                 delayLine.readInto(origF, (liveSyncDelaySec * 44100).toInt(), liveOrigMix)

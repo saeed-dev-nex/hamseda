@@ -311,6 +311,11 @@ class MainActivity : Activity() {
         DubService.liveCaptionSize = prefs.getInt("captionSize", 17)
         DubService.liveSilenceGate = prefs.getBoolean("silenceGate", false)
         DubService.liveMuteDub = prefs.getBoolean("muteDub", false)
+        // جبران حجم دوبله در کانال مدیا تا اسلایدر صدای اصلی روی دوبله اثر نگذارد
+        val mediaPct = prefs.getInt("mediaVol", 50).coerceIn(0, 100)
+        DubService.liveDubCompensation =
+            if ((prefs.getString("audioChannel", "voice") ?: "voice") == "media" && mediaPct in 1..99)
+                minOf(100f / mediaPct, 5f) else 1f
     }
 
     private fun togglePause() {
@@ -1117,6 +1122,21 @@ class MainActivity : Activity() {
         }
         updateFloatGrant(floatGrantBtn!!)
         box.addView(floatGrantBtn, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(12) })
+        box.addView(sliderRow(s("اندازه دکمه شناور (حالت باز)", "Floating button size (expanded)"), 110, 220,
+            prefs.getInt("floatBtnSize", 150), { "$it" }) { v ->
+            savePref { putInt("floatBtnSize", v) }
+            if (prefs.getBoolean("floating", false) && Settings.canDrawOverlays(this))
+                try { startService(Intent(this, FloatService::class.java)) } catch (e: Exception) {}
+        })
+        box.addView(sliderRow(s("اندازه دکمه شناور در حالت مینیمایز", "Floating button size (minimized)"), 40, 110,
+            prefs.getInt("floatMiniSize", 64), { "$it" }) { v ->
+            savePref { putInt("floatMiniSize", v) }
+            if (prefs.getBoolean("floating", false) && Settings.canDrawOverlays(this))
+                try { startService(Intent(this, FloatService::class.java)) } catch (e: Exception) {}
+        })
+        box.addView(tv(s("تغییر اندازه زنده روی دکمهٔ شناور اعمال می‌شود؛ اندازهٔ پیش‌فرض حالت مینیمایز بزرگ‌تر شده تا راحت‌تر دیده و لمس شود.",
+            "Size changes apply live to the floating button; the minimized default is now larger and easier to tap."),
+            12f, textMuted))
         // کلید API
         val keyHead = ll(false).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(22), 0, dp(8)) }
         keyHead.addView(tv(s("🔑 کلید API", "🔑 API key"), 16f, textMain, true),
@@ -1292,14 +1312,17 @@ class MainActivity : Activity() {
             { "$it٪" }) { v -> savePref { putInt("origMix", v) }; pushLive() })
         box.addView(sliderRow(s("تأخیر همگام‌سازی صدای اصلی با دوبله", "Sync delay"), 0, 50, (prefs.getFloat("syncDelay", 0f) * 10).toInt(),
             { "${it / 10.0} " + s("ثانیه", "s") }) { v -> savePref { putFloat("syncDelay", v / 10f) }; pushLive() })
-        val mediaSlider = sliderRow(s("صدای اصلی گوشی (خروجی مستقیم برنامه‌ها)", "Phone media volume"), 0, 100,
-            prefs.getInt("mediaVol", 100), { "$it٪" }) { v ->
-            savePref { putInt("mediaVol", v) }; applyMediaVolume(v)
+        val mediaSlider = sliderRow(s("حجم صدای اصلی مدیا (مستقل از دوبله)", "Original media volume (independent of dub)"), 0, 100,
+            prefs.getInt("mediaVol", 50), { "$it٪" }) { v ->
+            savePref { putInt("mediaVol", v) }; applyMediaVolume(v); pushLive()
         }
         box.addView(mediaSlider)
+        box.addView(tv(s("این اسلایدر فقط صدای اصلی فیلم/موسیقی را کم‌وزیاد می‌کند و روی حجم دوبله اثری ندارد؛ پیش‌فرض ۵۰٪ است و زنده روی دوبلهٔ در حال اجرا هم اعمال می‌شود. در حالت «کیفیت بالا (A2DP)» حجم دوبله خودکار جبران می‌شود.",
+            "This slider changes only the original film/music volume, never the dub volume; default is 50% and it applies live during a dub. In High quality (A2DP) mode the dub level is compensated automatically."),
+            12f, textMuted))
         val muteBtn = bigButton(s("🔇  قطع صدای اصلی گوشی", "🔇  Mute phone media"), orange) {
             (mediaSlider.tag as? SeekBar)?.progress = 0
-            savePref { putInt("mediaVol", 0) }; applyMediaVolume(0)
+            savePref { putInt("mediaVol", 0) }; applyMediaVolume(0); pushLive()
         }
         box.addView(muteBtn, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
 
@@ -1455,7 +1478,7 @@ class MainActivity : Activity() {
             setOnClickListener { showOnboarding() }
         }
         box.addView(introBtn, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(26) })
-        box.addView(tv(s("همصدا — نسخه ۲٫۳٫۰", "Hamseda — version 2.3.0"), 12f, textMuted).apply { gravity = Gravity.CENTER },
+        box.addView(tv(s("همصدا — نسخه ۲٫۳٫۱", "Hamseda — version 2.3.1"), 12f, textMuted).apply { gravity = Gravity.CENTER },
             lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(18) })
     }
 
@@ -1501,14 +1524,14 @@ class MainActivity : Activity() {
                 "در صفحه اصلی لحن دوبله را انتخاب کنید و دکمه بزرگ «شروع دوبله» را بزنید. اندروید مجوز ضبط صدای داخلی می‌خواهد؛ آن را تأیید کنید، بعد به برنامه موردنظر (یوتیوب، پادکست و…) بروید.",
                 "On Home pick a tone and tap the big \"Start dubbing\" dial. Approve Android's audio-capture permission, then switch to your video or podcast app."),
             Step(R.drawable.ic_stop, "۴) صدای اصلی را کم کنید", "4) Turn the original down",
-                "برای اینکه فقط دوبله را بشنوید، در تنظیمات دوبله اسلایدر «صدای اصلی گوشی» را کم کنید یا «قطع صدای اصلی گوشی» را بزنید. موسیقی و افکت فیلم را با اسلایدر «میکس صدای اصلی» و تأخیر همگام‌سازی برگردانید.",
-                "To hear only the dub, lower \"Phone media volume\" in Dubbing settings or tap mute. Bring back music/effects with the original-mix and sync-delay sliders."),
+                "حجم صدای اصلی مدیا در تنظیمات دوبله اسلایدر مستقل خودش را دارد (پیش‌فرض ۵۰٪) و کم‌وزیاد کردنش روی حجم دوبله اثری ندارد؛ زنده هم اعمال می‌شود. برای شنیدن فقط دوبله آن را کم یا «قطع صدای اصلی گوشی» را بزنید. موسیقی و افکت فیلم را با اسلایدر «میکس صدای اصلی» و تأخیر همگام‌سازی برگردانید.",
+                "Original media volume has its own independent slider in Dubbing settings (default 50%); changing it never affects the dub volume and applies live. Lower it or tap mute to hear only the dub. Bring back music/effects with the original-mix and sync-delay sliders."),
             Step(R.drawable.ic_caption, "۵) زیرنویس شناور و دانلود SRT", "5) Floating captions & SRT",
                 "با «نمایش زیرنویس شناور» متن ترجمه روی برنامه‌ها دیده می‌شود (مجوز نمایش روی برنامه‌ها لازم است). بعد از دوبله، در صفحه زیرنویس فایل SRT را دانلود یا متنش را کپی کنید.",
                 "Floating captions show the translation over other apps (overlay permission needed). Afterwards, download the SRT or copy its text from the Captions page."),
             Step(R.drawable.btn_float_sticky, "۶) دکمه شناور همصدا", "6) The floating button",
-                "در تنظیمات عمومی «نمایش دکمه شناور برنامه» را روشن و مجوزش را بدهید. زبانه نارنجی لبه صفحه با یک لمس به دکمه شیشه‌ای شروع/توقف باز می‌شود؛ قابل جابه‌جایی است و به لبه صفحه می‌چسبد.",
-                "Enable the floating button in General settings and grant its permission. The orange edge tab opens into a glass start/stop button; drag it anywhere and it snaps to the edge."),
+                "در تنظیمات عمومی «نمایش دکمه شناور برنامه» را روشن و مجوزش را بدهید. زبانه نارنجی لبه صفحه با یک لمس به دکمه شیشه‌ای شروع/توقف باز می‌شود؛ قابل جابه‌جایی است و به لبه صفحه می‌چسبد. اندازهٔ دکمه در حالت باز و مینیمایز هم در همان بخش تنظیمات با اسلایدر قابل تغییر است و زنده اعمال می‌شود.",
+                "Enable the floating button in General settings and grant its permission. The orange edge tab opens into a glass start/stop button; drag it anywhere and it snaps to the edge. Its expanded and minimized sizes can be changed with sliders in the same settings section and apply live."),
             Step(R.drawable.ic_settings, "۷) ایرپاد و هندزفری", "7) AirPods & headphones",
                 "اگر ایرپاد یا هندزفری وصل باشد، دوبله به‌صورت خودکار روی همان پخش می‌شود و اگر وصل نباشد از بلندگوی اصلی گوشی پخش می‌شود (نه اسپیکر مکالمه)؛ اتصال یا قطع هندزفری وسط دوبله هم زنده جابه‌جا می‌شود. با دکمه «تست خروجی صدا» در تنظیمات دوبله می‌توانید قبل از شروع مطمئن شوید صدا از کجا می‌آید. در تنظیمات دوبله می‌توانید خروجی را روی «خودکار»، «هندزفری» یا «بلندگوی گوشی» بگذارید؛ حالت «کیفیت بالا (A2DP)» برای ایرپاد کیفیت بهتری می‌دهد ولی حجم دوبله با صدای اصلی گوشی یکی می‌شود.",
                 "With AirPods or headphones connected, the dub plays there automatically; with none connected it plays on the main phone speaker (not the earpiece), and plugging/unplugging switches live. Use Test audio output in Dubbing settings to check before you start. In Dubbing settings choose Auto, Headset or Phone speaker; High quality (A2DP) sounds better on AirPods but shares the media volume."),

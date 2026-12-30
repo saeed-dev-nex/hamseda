@@ -22,20 +22,51 @@ class FloatService : Service() {
     private var wm: WindowManager? = null
     private var root: FrameLayout? = null
     private var stickyImg: ImageView? = null
+    private var glassImg: ImageView? = null
     private var glassBox: FrameLayout? = null
     private var glassLabel: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
     private val handler = Handler(Looper.getMainLooper())
     private val collapseRunnable = Runnable { collapse() }
+    private var appliedExpandedDp = -1
+    private var appliedMiniWDp = -1
     private val pollRunnable = object : Runnable {
         override fun run() {
             updateLabel()
+            // اعمال زندهٔ تغییر اندازه از تنظیمات
+            if (expandedDp() != appliedExpandedDp || miniWDp() != appliedMiniWDp) applySizes()
             handler.postDelayed(this, 1000)
         }
     }
 
+    /** اندازه‌های تنظیمات را روی دکمهٔ شناور اعمال می‌کند (زنده، بدون ری‌استارت) */
+    private fun applySizes() {
+        appliedExpandedDp = expandedDp(); appliedMiniWDp = miniWDp()
+        stickyImg?.layoutParams = FrameLayout.LayoutParams(dp(miniWDp()), dp(miniHDp()))
+        glassImg?.layoutParams = FrameLayout.LayoutParams(dp(expandedDp()), dp(expandedDp()))
+        glassBox?.layoutParams = FrameLayout.LayoutParams(dp(expandedDp()), dp(expandedDp()))
+        glassLabel?.layoutParams = FrameLayout.LayoutParams(
+            dp(expandedDp()), dp(40), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = dp(expandedDp() * 16 / 150) }
+        val p = params ?: return
+        val w = if (expanded) dp(expandedDp()) else dp(miniWDp())
+        val h = if (expanded) dp(expandedDp()) else dp(miniHDp())
+        p.x = p.x.coerceIn(0, maxOf(0, resources.displayMetrics.widthPixels - w))
+        p.y = p.y.coerceIn(0, maxOf(0, resources.displayMetrics.heightPixels - h))
+        root?.requestLayout()
+        try { wm?.updateViewLayout(root, p) } catch (e: Exception) {}
+        if (!expanded) snapToEdge()
+    }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    /** اندازهٔ دکمهٔ باز (dp) از تنظیمات؛ پیش‌فرض ۱۵۰ */
+    private fun expandedDp(): Int =
+        getSharedPreferences("gld", MODE_PRIVATE).getInt("floatBtnSize", 150).coerceIn(110, 220)
+    /** پهنای زبانهٔ مینیمایز (dp) از تنظیمات؛ پیش‌فرض ۶۴ (قبلاً ۴۶ بود و خیلی کوچک بود) */
+    private fun miniWDp(): Int =
+        getSharedPreferences("gld", MODE_PRIVATE).getInt("floatMiniSize", 64).coerceIn(40, 110)
+    private fun miniHDp(): Int = miniWDp() * 2
     private fun fa(): Boolean =
         (getSharedPreferences("gld", MODE_PRIVATE).getString("appLang", "fa") ?: "fa") == "fa"
 
@@ -43,7 +74,7 @@ class FloatService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return START_NOT_STICKY }
-        if (root == null) show()
+        if (root == null) show() else applySizes()
         return START_STICKY
     }
 
@@ -54,14 +85,14 @@ class FloatService : Service() {
             setImageResource(R.drawable.btn_float_sticky)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        frame.addView(sticky, FrameLayout.LayoutParams(dp(46), dp(92)))
+        frame.addView(sticky, FrameLayout.LayoutParams(dp(miniWDp()), dp(miniHDp())))
 
         val glass = FrameLayout(this).apply { visibility = View.GONE }
         val gImg = ImageView(this).apply {
             setImageResource(R.drawable.btn_float_glass)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        glass.addView(gImg, FrameLayout.LayoutParams(dp(150), dp(150)))
+        glass.addView(gImg, FrameLayout.LayoutParams(dp(expandedDp()), dp(expandedDp())))
         val label = TextView(this).apply {
             setTextColor(0xFFFFFFFF.toInt())
             textSize = 15f
@@ -69,11 +100,11 @@ class FloatService : Service() {
             gravity = Gravity.CENTER
             setShadowLayer(6f, 0f, 2f, 0xCC000000.toInt())
         }
-        glass.addView(label, FrameLayout.LayoutParams(dp(150), dp(40), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = dp(16)
+        glass.addView(label, FrameLayout.LayoutParams(dp(expandedDp()), dp(40), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(expandedDp() * 16 / 150)
         })
-        frame.addView(glass, FrameLayout.LayoutParams(dp(150), dp(150)))
-        stickyImg = sticky; glassBox = glass; glassLabel = label; root = frame
+        frame.addView(glass, FrameLayout.LayoutParams(dp(expandedDp()), dp(expandedDp())))
+        stickyImg = sticky; glassImg = gImg; glassBox = glass; glassLabel = label; root = frame
 
         val screenW = resources.displayMetrics.widthPixels
         val p = WindowManager.LayoutParams(
@@ -83,10 +114,11 @@ class FloatService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            x = screenW - dp(46)
+            x = screenW - dp(miniWDp())
             y = resources.displayMetrics.heightPixels / 3
         }
         params = p
+        appliedExpandedDp = expandedDp(); appliedMiniWDp = miniWDp()
         attachTouch(frame)
         try { wm?.addView(frame, p) } catch (e: Exception) { stopSelf(); return }
         handler.post(pollRunnable)
@@ -120,8 +152,8 @@ class FloatService : Service() {
         val p = params ?: return
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
-        p.x = p.x.coerceIn(0, maxOf(0, screenW - dp(150)))
-        p.y = p.y.coerceIn(0, maxOf(0, screenH - dp(150)))
+        p.x = p.x.coerceIn(0, maxOf(0, screenW - dp(expandedDp())))
+        p.y = p.y.coerceIn(0, maxOf(0, screenH - dp(expandedDp())))
         try { wm?.updateViewLayout(root, p) } catch (e: Exception) {}
         updateLabel()
         handler.removeCallbacks(collapseRunnable)
@@ -146,7 +178,7 @@ class FloatService : Service() {
     private fun snapToEdge() {
         val p = params ?: return
         val screenW = resources.displayMetrics.widthPixels
-        val w = if (expanded) dp(150) else dp(46)
+        val w = if (expanded) dp(expandedDp()) else dp(miniWDp())
         val targetX = if (p.x + w / 2 < screenW / 2) 0 else screenW - w
         val startX = p.x
         val anim = android.animation.ValueAnimator.ofInt(startX, targetX).setDuration(220)
@@ -194,8 +226,8 @@ class FloatService : Service() {
                     val dx = (ev.rawX - downX).toInt(); val dy = (ev.rawY - downY).toInt()
                     if (abs(dx) > dp(8) || abs(dy) > dp(8)) moved = true
                     if (moved) {
-                        val w = if (expanded) dp(150) else dp(46)
-                        val h = if (expanded) dp(150) else dp(92)
+                        val w = if (expanded) dp(expandedDp()) else dp(miniWDp())
+                        val h = if (expanded) dp(expandedDp()) else dp(miniHDp())
                         p.x = (startPx + dx).coerceIn(0, maxOf(0, resources.displayMetrics.widthPixels - w))
                         p.y = (startPy + dy).coerceIn(0, maxOf(0, resources.displayMetrics.heightPixels - h))
                         try { wm?.updateViewLayout(root, p) } catch (e: Exception) {}
@@ -218,8 +250,8 @@ class FloatService : Service() {
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         val p = params ?: return
-        val w = if (expanded) dp(150) else dp(46)
-        val h = if (expanded) dp(150) else dp(92)
+        val w = if (expanded) dp(expandedDp()) else dp(miniWDp())
+        val h = if (expanded) dp(expandedDp()) else dp(miniHDp())
         p.x = p.x.coerceIn(0, maxOf(0, resources.displayMetrics.widthPixels - w))
         p.y = p.y.coerceIn(0, maxOf(0, resources.displayMetrics.heightPixels - h))
         try { wm?.updateViewLayout(root, p) } catch (e: Exception) {}
