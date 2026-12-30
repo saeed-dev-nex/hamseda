@@ -9,8 +9,8 @@ export PATH="$JAVA_HOME/bin:$PATH"
 BT=$TOOLS/android-sdk/build-tools/34.0.0
 AJAR=$TOOLS/android-sdk/platforms/android-34/android.jar
 OUT=$PROJ/build-manual
-VERSION_CODE=11
-VERSION_NAME=2.3.1
+VERSION_CODE=12
+VERSION_NAME=2.3.2
 rm -rf "$OUT"; mkdir -p "$OUT/gen" "$OUT/dex"
 for jar in okhttp okio; do
   if [ ! -f "$TOOLS/$jar.jar" ]; then
