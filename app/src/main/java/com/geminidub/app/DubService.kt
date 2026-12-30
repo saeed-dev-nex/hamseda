@@ -44,7 +44,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * سرویس دوبله v2.2.0 (بازسازی از سورس ۲.۱.۱ + دی‌کامپایل APK نسخهٔ ۲.۲.۰):
+ * سرویس دوبله — هسته دقیقاً رفتار اثبات‌شدهٔ نسخهٔ ۲٫۲٫۰ (از دی‌کامپایل APK اصلی)،
+ * با اصلاح‌های جدا و قابل‌ردیابی نسخهٔ ۲٫۴٫۰:
  * - مسیریابی خودکار خروجی صدا: حالت خروجی auto (هندزفری/بلوتوث در اولویت، وگرنه اسپیکر)
  *   یا speaker (همیشه بلندگوی گوشی)، روی کانال voice (صدای تماس، ولوم مستقل از مدیا)
  *   یا media (صدای مدیا). با AudioDeviceCallback هنگام وصل/قطع دستگاه دوباره مسیریابی می‌شود.
@@ -130,7 +131,6 @@ class DubService : Service() {
     // باعث ری‌روت و قطع لحظه‌ای صدا می‌شود، پس فقط هنگام تغییر واقعی اعمال می‌کنیم
     private var routedDeviceId = Int.MIN_VALUE
     private var routedTrack: AudioTrack? = null
-    private var lateCheckDoneForDevice = Int.MIN_VALUE
     private var wakeLock: PowerManager.WakeLock? = null
     private var autoStopRunnable: Runnable? = null
     // --- حذف سکوت (۲.۲.۰) ---
@@ -214,19 +214,7 @@ class DubService : Service() {
     private fun faLang(): Boolean =
         (getSharedPreferences("gld", MODE_PRIVATE).getString("appLang", "fa") ?: "fa") == "fa"
 
-    /** اولویت هندزفری‌ها در حالت auto (عدد کمتر = اولویت بالاتر)؛ ۹۹ یعنی هندزفری نیست */
-    private fun headsetPriority(type: Int): Int = when (type) {
-        AudioDeviceInfo.TYPE_BLE_HEADSET -> 0
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 1
-        AudioDeviceInfo.TYPE_WIRED_HEADSET -> 2
-        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> 3
-        AudioDeviceInfo.TYPE_USB_HEADSET -> 4
-        AudioDeviceInfo.TYPE_HEARING_AID -> 5
-        AudioDeviceInfo.TYPE_BLE_SPEAKER -> 6
-        AudioDeviceInfo.TYPE_USB_DEVICE -> 7
-        AudioDeviceInfo.TYPE_HDMI -> 8
-        else -> 99
-    }
+    private fun headsetPriority(type: Int): Int = DubCore.headsetPriority(type)
 
     private fun deviceLabel(device: AudioDeviceInfo?): String {
         val fa = faLang()
@@ -273,7 +261,7 @@ class DubService : Service() {
         var speaker = candidates.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
         if (speaker == null) {
             // بلندگو در فهرست دستگاه‌های ارتباطی نبود؛ از فهرست کلی خروجی‌ها بگیرش
-            // (رفتار نسخهٔ ۲٫۲٫۰؛ در بازسازی حذف شده بود)
+            // (عین رفتار نسخهٔ ۲٫۲٫۰)
             speaker = try {
                 am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                     .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
@@ -284,9 +272,8 @@ class DubService : Service() {
             .minByOrNull { headsetPriority(it.type) }
         if (headset != null) return headset
         // کانال مدیا + حالت خودکار + بدون هندزفری: null یعنی پیش‌فرض سیستم
-        // (بلندگوی اصلی)؛ انتخاب صریح بلندگو در ۲٫۳٫۰ مسیر صدا را عوض می‌کرد و
-        // روی بعضی گوشی‌ها پخش را بریده‌بریده می‌کرد. کانال مدیا هرگز روی
-        // اسپیکر مکالمه نمی‌رود، پس باگ قدیمی برنمی‌گردد.
+        // (بلندگوی اصلی)؛ عین رفتار ۲٫۲٫۰. کانال مدیا هرگز روی اسپیکر
+        // مکالمه نمی‌رود.
         if (audioChannel == "media" && audioOutputMode == "auto") return null
         return speaker
     }
@@ -299,46 +286,39 @@ class DubService : Service() {
         // اگر دستگاه و ترک همان قبلی‌اند، هیچ کاری نکن: setCommunicationDevice و
         // setPreferredDevice و isSpeakerphoneOn تکراری روی بعضی گوشی‌ها هر بار
         // ری‌روت و قطع لحظه‌ای صدا می‌سازند (علت محتمل بریده‌بریده‌شدن از ۲٫۳٫۰).
-        if ((device?.id ?: -1) == routedDeviceId && audioTrack === routedTrack && routedTrack != null) {
+        val actualTypeNow = if (audioChannel == "media" || Build.VERSION.SDK_INT < 31) null
+            else try { am.communicationDevice?.type } catch (e: Exception) { null }
+        if (routedTrack != null && DubCore.shouldSkipRouting(
+                device?.id ?: -1, routedDeviceId, audioTrack === routedTrack,
+                audioChannel == "media", actualTypeNow, device?.type)) {
             outputLabel = deviceLabel(device)
             return
         }
         if (audioChannel == "media") {
-            // دستگاه صریح (هندزفری یا بلندگوی اصلی)؛ null نمی‌گذاریم تا سیستم
-            // خروجی را به اسپیکر مکالمه نبرد.
+            // عین ۲٫۲٫۰: فقط setPreferredDevice (هندزفری، یا null=پیش‌فرض سیستم)
             try { audioTrack?.setPreferredDevice(device) } catch (e: Exception) {}
         } else {
             try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
             val wantSpeaker = device == null ||
                 device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
             if (Build.VERSION.SDK_INT >= 31) {
-                var applied = false
-                if (device != null) {
-                    applied = try { am.setCommunicationDevice(device) } catch (e: Exception) { false }
-                }
-                if (!applied) {
-                    // تلاش دوم با نمونهٔ بلندگو از فهرست دستگاه‌های ارتباطی
-                    val speaker = try {
-                        am.availableCommunicationDevices
-                            .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                    } catch (e: Exception) { null }
-                    if (speaker != null) {
-                        applied = try { am.setCommunicationDevice(speaker) } catch (e: Exception) { false }
-                        if (applied) device = speaker
+                // دقیقاً رفتار ۲٫۲٫۰: فقط setCommunicationDevice؛ در صورت ردشدن،
+                // بلندگو از فهرست دستگاه‌های ارتباطی؛ دستگاه null یعنی clearCommunicationDevice.
+                // isSpeakerphoneOn در SDK>=31 صدا زده نمی‌شود (ترکیبش با API جدید
+                // روی بعضی گوشی‌ها مسیر را قطع‌ووصل می‌کرد — انحراف ۲٫۳٫۰).
+                if (device == null) {
+                    try { am.clearCommunicationDevice() } catch (e: Exception) {}
+                } else {
+                    val applied = try { am.setCommunicationDevice(device) } catch (e: Exception) { false }
+                    if (!applied) {
+                        val speaker = try {
+                            am.availableCommunicationDevices
+                                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                        } catch (e: Exception) { null }
+                        if (speaker != null) {
+                            try { am.setCommunicationDevice(speaker) } catch (e: Exception) {}
+                        }
                     }
-                }
-                // راستی‌آزمایی: اگر با وجود تلاش‌ها خروجی واقعی اسپیکر مکالمه ماند،
-                // با مسیر قدیمی speakerphone بلندگوی اصلی را اجباری کن.
-                val actualType = try { am.communicationDevice?.type } catch (e: Exception) { null }
-                @Suppress("DEPRECATION")
-                if (wantSpeaker && actualType == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                    // فقط وقتی انتخاب دستگاه جواب نداده و صدا روی اسپیکر مکالمه مانده؛
-                    // صدازدن همیشگی isSpeakerphoneOn کنار setCommunicationDevice
-                    // روی بعضی گوشی‌ها با آن درگیر می‌شود و صدا را قطع‌ووصل می‌کند.
-                    am.isSpeakerphoneOn = true
-                } else if (!wantSpeaker && actualType == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                    // هندزفری انتخاب شده ولی صدا روی گوشی تلفن مانده؛ یک بار دیگر تلاش کن
-                    if (device != null) try { am.setCommunicationDevice(device) } catch (e: Exception) {}
                 }
             } else {
                 @Suppress("DEPRECATION")
@@ -351,28 +331,6 @@ class DubService : Service() {
                 }
             }
             try { audioTrack?.setPreferredDevice(device) } catch (e: Exception) {}
-            // بررسی دیرهنگام: بعضی گوشی‌ها انتخاب دستگاه را کمی بعد از شروع پخش
-            // به اسپیکر مکالمه برمی‌گردانند؛ اگر چنین شد، فقط یک بار برای هر
-            // دستگاه دوباره اعمال کن تا حلقهٔ ری‌روت ساخته نشود.
-            if (lateCheckDoneForDevice != (device?.id ?: -1)) {
-                lateCheckDoneForDevice = device?.id ?: -1
-                mainHandler.postDelayed({
-                if (running && audioChannel != "media" && Build.VERSION.SDK_INT >= 31) {
-                    val actual = try { am.communicationDevice?.type } catch (e: Exception) { null }
-                    val target = chooseOutputDevice()
-                    val targetType = target?.type ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                    if (actual == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE &&
-                        targetType != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                        try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (e: Exception) {}
-                        if (target != null) try { am.setCommunicationDevice(target) } catch (e: Exception) {}
-                        if (targetType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                            @Suppress("DEPRECATION") am.isSpeakerphoneOn = true
-                        }
-                        try { audioTrack?.setPreferredDevice(target) } catch (e: Exception) {}
-                    }
-                }
-                }, 700)
-            }
         }
         val changed = (device?.id ?: -1) != currentDeviceId || (device?.type ?: -1) != currentDeviceType
         routedDeviceId = device?.id ?: -1
@@ -392,7 +350,6 @@ class DubService : Service() {
         currentDeviceType = -1
         routedDeviceId = Int.MIN_VALUE
         routedTrack = null
-        lateCheckDoneForDevice = Int.MIN_VALUE
         if (deviceCallback == null) {
             val cb = object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) { scheduleRouting() }
@@ -501,8 +458,7 @@ class DubService : Service() {
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             val pct = prefs.getInt("mediaVol", 50).coerceIn(0, 100)
             am.setStreamVolume(AudioManager.STREAM_MUSIC, (pct * max + 50) / 100, 0)
-            liveDubCompensation = if (audioChannel == "media" && pct in 1..99)
-                minOf(100f / pct, 2.5f) else 1f
+            liveDubCompensation = DubCore.dubCompensation(pct, audioChannel == "media")
         } catch (e: Exception) {}
         if (apiKey.isEmpty()) { stopWithError("خطا: API Key تنظیم نشده"); return START_NOT_STICKY }
 
@@ -587,7 +543,6 @@ class DubService : Service() {
         audioRecord = record
         record.startRecording()
         captureThread = thread(name = "capture") {
-            try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) } catch (e: Exception) {}
             val resampler = Resampler(sampleRate, 16000)
             var chunkBuf = ByteArray(6400)
             var chunkSize = 0
@@ -697,40 +652,6 @@ class DubService : Service() {
         @Synchronized fun reset() { writePos = 0; readPos = -1 }
     }
 
-    /** بافر صدای دوبله (نمونه‌های 44.1kHz آماده میکس) */
-    private class DubBuffer {
-        private val queue = java.util.ArrayDeque<ShortArray>()
-        private var headOffset = 0
-        @Volatile var total = 0; private set
-        @Synchronized fun push(data: ShortArray) { queue.add(data); total += data.size }
-        /** تعداد نمونهٔ واقعی خوانده‌شده را برمی‌گرداند (کمتر از out.size یعنی بافر خالی شده) */
-        @Synchronized fun readInto(out: FloatArray, gain: Float): Int {
-            var written = 0
-            while (written < out.size && !queue.isEmpty()) {
-                val head = queue.peek()!!
-                val avail = head.size - headOffset
-                val take = minOf(avail, out.size - written)
-                for (j in 0 until take) out[written + j] = head[headOffset + j] / 32768f * gain
-                written += take; headOffset += take; total -= take
-                if (headOffset >= head.size) { queue.poll(); headOffset = 0 }
-            }
-            for (j in written until out.size) out[j] = 0f
-            return written
-        }
-        @Synchronized fun clear() { queue.clear(); headOffset = 0; total = 0 }
-        /** حذف قدیمی‌ترین نمونه‌ها برای همگام‌سازی دوباره وقتی سرعت کم باعث عقب‌افتادن زیاد شد */
-        @Synchronized fun dropSamples(n: Int) {
-            var remaining = n
-            while (remaining > 0 && !queue.isEmpty()) {
-                val head = queue.peek()!!
-                val avail = head.size - headOffset
-                val take = minOf(avail, remaining)
-                headOffset += take; total -= take; remaining -= take
-                if (headOffset >= head.size) { queue.poll(); headOffset = 0 }
-            }
-        }
-    }
-
     private fun sendAudio(chunk: ByteArray) {
         lastChunkSentAt = System.currentTimeMillis()
         if (!setupDone || webSocket == null) { // در فاصله اتصال مجدد، صدا صف می‌شود تا از دست نرود
@@ -837,6 +758,13 @@ class DubService : Service() {
 
     private val dubResampler = Resampler(24000, 44100)
     private fun handleMessage(text: String) {
+        // کل بدنه محافظت‌شده است (عین ۲٫۲٫۰): هر استثنا فقط همان پیام را از دست
+        // می‌دهد؛ بدون این محافظ، خطا نخ وب‌سوکت را می‌کشت و زیرنویس و صدا با هم
+        // قطع و وارد چرخهٔ اتصال مجدد می‌شدند (خطای بازسازی ۲٫۳٫۰).
+        try { handleMessageInner(text) } catch (e: Exception) {}
+    }
+
+    private fun handleMessageInner(text: String) {
         val msg = try { JSONObject(text) } catch (e: Exception) { return }
         msg.optJSONObject("sessionResumptionUpdate")?.optString("newHandle")?.let {
             if (it.isNotEmpty()) resumptionHandle = it
@@ -904,61 +832,34 @@ class DubService : Service() {
                 .setSampleRate(44100)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            // بافر ترک نیم‌ثانیه: cushion اصلی در dubBuffer می‌ماند (قابل مدیریت و
-            // بافرگیری مجدد) و تأخیر کلی کمتر می‌شود؛ بافر یک‌ثانیه‌ای قبلی فقط
-            // تأخیر اضافه می‌کرد و جلوی بریده‌شدن را نمی‌گرفت
-            .setBufferSizeInBytes(maxOf(minBuf, 44100))
+            // بافر ترک یک ثانیه (عین ۲٫۲٫۰): حاشیهٔ underrun کامل
+            .setBufferSizeInBytes(maxOf(minBuf, 88200))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         audioTrack = track
         applyAudioRouting()
         mixThread = thread(name = "mixer") {
-            try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) } catch (e: Exception) {}
             val block = 2048
             val dubF = FloatArray(block); val origF = FloatArray(block); val outS = ShortArray(block)
             val targetSamples = 44100 * bufferMs / 1000
-            // هدف بافرگیری مجدد وسط گفتار: حدود ۰٫۲۵ تا ۰٫۵ ثانیه
-            val refillSamples = 44100 * (bufferMs / 2).coerceIn(250, 500) / 1000
             var started = false
-            var rebuffering = false
-            var rebufferSince = 0L
             val t0 = System.currentTimeMillis()
             while (running) {
                 if (!started) {
                     if (dubBuffer.total >= targetSamples || System.currentTimeMillis() - t0 > 2500) { track.play(); started = true }
                     else { Thread.sleep(30); continue }
                 }
-                if (isPaused) { outS.fill(0); rebuffering = false } else {
-                // بافرگیری مجدد: اگر بافر وسط گفتار خالی شد (چانک‌ها بریده‌بریده
-                // می‌رسند)، به‌جای پخش تکه‌تکه با سکوت‌های وسط جمله، صبر کن تا
-                // بافر دوباره پر شود و بعد پیوسته پخش کن. سکوت طبیعی بین جمله‌ها
-                // (چانکی در ۲ ثانیهٔ اخیر نرسیده) بافرگیری را فعال نمی‌کند.
-                val nowMs = System.currentTimeMillis()
-                if (rebuffering && (dubBuffer.total >= refillSamples || nowMs - rebufferSince > 2500)) {
-                    rebuffering = false
-                }
-                if (rebuffering) {
-                    dubF.fill(0f)
-                } else {
-                    // سقف بهرهٔ کلی تا محدودکنندهٔ tanh اشباع و صدا خشن/بریده نشود
-                    val gain = if (liveMuteDub) 0f else minOf(liveDubGain * liveDubCompensation, 2.2f)
-                    val got = dubBuffer.readInto(dubF, gain)
-                    if (got < block && nowMs - lastDubChunkAt < 2000) {
-                        rebuffering = true
-                        rebufferSince = nowMs
-                    }
-                }
+                if (isPaused) { outS.fill(0) } else {
+                // پخش پیوسته عین ۲٫۲٫۰: کمبود بافر با سکوت پر و همان لحظه پخش
+                // می‌شود؛ بافرگیری مجدد وسط گفتار (۲٫۳٫۲) حذف شد چون در پایان هر
+                // جمله پخش را نگه می‌داشت و زیرنویس را از صدا جلو می‌انداخت.
+                val gain = DubCore.dubGain(liveDubGain, liveDubCompensation, liveMuteDub)
+                dubBuffer.readInto(dubF, gain)
                 // اگر به‌خاطر سرعت کم، دوبله بیش از حد از تصویر عقب افتاد، به‌آرامی همگام شو
                 if (dubBuffer.total > 44100 * 7) dubBuffer.dropSamples(dubBuffer.total - 44100 * 3)
                 delayLine.readInto(origF, (liveSyncDelaySec * 44100).toInt(), liveOrigMix)
                 for (i in 0 until block) {
-                    // محدودکنندهٔ نرم tanh بالای ۰٫۸۵ به‌جای برش سخت (صدای تمیزتر هنگام تقویت)
-                    val v = dubF[i] + origF[i]
-                    val limited = when {
-                        v > 0.85f -> 0.85f + (kotlin.math.tanh((v - 0.85f) / 0.15f) * 0.15f)
-                        v < -0.85f -> -0.85f + (kotlin.math.tanh((v + 0.85f) / 0.15f) * 0.15f)
-                        else -> v
-                    }
+                    val limited = DubCore.limitSample(dubF[i] + origF[i])
                     outS[i] = (limited * 32767).toInt().toShort()
                 }
                 }

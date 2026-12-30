@@ -313,9 +313,8 @@ class MainActivity : Activity() {
         DubService.liveMuteDub = prefs.getBoolean("muteDub", false)
         // جبران حجم دوبله در کانال مدیا تا اسلایدر صدای اصلی روی دوبله اثر نگذارد
         val mediaPct = prefs.getInt("mediaVol", 50).coerceIn(0, 100)
-        DubService.liveDubCompensation =
-            if ((prefs.getString("audioChannel", "voice") ?: "voice") == "media" && mediaPct in 1..99)
-                minOf(100f / mediaPct, 2.5f) else 1f
+        DubService.liveDubCompensation = DubCore.dubCompensation(
+            mediaPct, (prefs.getString("audioChannel", "voice") ?: "voice") == "media")
     }
 
     private fun togglePause() {
@@ -1478,7 +1477,7 @@ class MainActivity : Activity() {
             setOnClickListener { showOnboarding() }
         }
         box.addView(introBtn, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(26) })
-        box.addView(tv(s("همصدا — نسخه ۲٫۳٫۲", "Hamseda — version 2.3.2"), 12f, textMuted).apply { gravity = Gravity.CENTER },
+        box.addView(tv(s("همصدا — نسخه ۲٫۴٫۰", "Hamseda — version 2.4.0"), 12f, textMuted).apply { gravity = Gravity.CENTER },
             lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(18) })
     }
 
